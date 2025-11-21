@@ -1,0 +1,138 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: crea_postgres
+    environment:
+      POSTGRES_DB: crea_db
+      POSTGRES_USER: crea_user
+      POSTGRES_PASSWORD: crea_password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - crea_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crea_user -d crea_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for sessions and caching
+  redis:
+    image: redis:7-alpine
+    container_name: crea_redis
+    ports:
+      - "6379:6379"
+    networks:
+      - crea_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # FastAPI Backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: crea_backend
+    environment:
+      DATABASE_URL: postgresql://crea_user:crea_password@postgres:5432/crea_db
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: your-secret-key-change-in-production
+      ALGORITHM: HS256
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      SMTP_HOST: mailhog
+      SMTP_PORT: 1025
+      SMTP_USER: ""
+      SMTP_PASSWORD: ""
+      SMTP_FROM: noreply@crea-app.eu
+      CORS_ORIGINS: http://localhost:3000,http://localhost:8080
+      # External API endpoints (to be configured)
+      GAME_THEORY_API_URL: ${GAME_THEORY_API_URL:-http://game-theory-api:8000}
+      CHATBOT_API_URL: ${CHATBOT_API_URL:-http://chatbot-api:8000}
+      BLOCKCHAIN_API_URL: ${BLOCKCHAIN_API_URL:-http://blockchain-api:8000}
+      JITSI_DOMAIN: meet.jitsi
+      APP_URL: http://localhost:8080
+    volumes:
+      - ./backend:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - crea_network
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: crea_frontend
+    environment:
+      REACT_APP_API_URL: http://localhost:8000
+      REACT_APP_JITSI_DOMAIN: localhost:8443
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - crea_network
+    command: npm start
+
+  # Jitsi Meet for video conferencing
+  jitsi:
+    image: jitsi/web:stable-8960
+    container_name: crea_jitsi
+    environment:
+      - ENABLE_AUTH=0
+      - ENABLE_GUESTS=1
+      - ENABLE_LETSENCRYPT=0
+      - ENABLE_HTTP_REDIRECT=0
+      - ENABLE_TRANSCRIPTIONS=0
+      - DISABLE_HTTPS=0
+      - JICOFO_COMPONENT_SECRET=jicofo_secret
+      - JICOFO_AUTH_USER=focus
+      - JICOFO_AUTH_PASSWORD=jicofo_password
+      - JVB_AUTH_USER=jvb
+      - JVB_AUTH_PASSWORD=jvb_password
+      - JIGASI_XMPP_USER=jigasi
+      - JIGASI_XMPP_PASSWORD=jigasi_password
+      - TZ=Europe/Brussels
+      - PUBLIC_URL=https://localhost:8443
+    ports:
+      - "8443:443"
+      - "10000:10000/udp"
+    networks:
+      - crea_network
+
+  # MailHog for email testing
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: crea_mailhog
+    ports:
+      - "1025:1025"  # SMTP
+      - "8025:8025"  # Web UI
+    networks:
+      - crea_network
+
+networks:
+  crea_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
